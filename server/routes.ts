@@ -307,6 +307,29 @@ Rules:
 
 const TRYON_REFUSED = 'جيميناي رفض يعمل الصورة دي.';
 
+/** Literal English description of the garment photo; empty when it fails (the try-on still runs without it). */
+async function describeGarment(garment: { base64: string; mimeType: string }): Promise<string> {
+  try {
+    const response = await getAI().models.generateContent({
+      model: ANALYZE_MODEL,
+      contents: {
+        parts: [
+          imagePart(garment),
+          {
+            text:
+              'Describe the clothing item in this photo so a retoucher can recreate it exactly on someone else. Cover garment type and every separate piece, exact colors and shades, fabric and texture, lace or print pattern, fit and cut, length, neckline, straps and sleeves, closures, trims, scalloped edges, linings and every other visible detail. Describe only the item, not any person, mannequin, pose or background. Plain text, under 180 words.',
+          },
+        ],
+      },
+      config: { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }, safetySettings: SAFETY_SETTINGS },
+    });
+    return (response.text || '').trim().slice(0, 1500);
+  } catch (error) {
+    console.warn('[tryon-describe] failed:', (error as Error)?.message);
+    return '';
+  }
+}
+
 function validateText(value: unknown, label: string): string | null {
   if (typeof value !== 'string' || !value.trim()) return `${label} فاضي.`;
   if (value.length > MAX_TEXT_CHARS) return `${label} طويل جدًا. الحد الأقصى ${MAX_TEXT_CHARS} حرف.`;
@@ -329,11 +352,16 @@ api.post('/tryon/apply', async (req, res) => {
     validateImage(image, 'صورة الموديل', 'صورة الموديل ناقصة.') || validateImage(garment, 'صورة القطعة', 'صورة القطعة ناقصة.');
   if (err) return res.status(400).json({ error: err });
   const mannequin = subject === 'mannequin';
+  // First a literal description of the garment (fabric, lace, exact colors), then the strong image model
+  // gets that text next to the photo so the result matches the original.
+  const details = await describeGarment(garment);
+  const basePrompt = mannequin ? TRYON_PROMPTS.tryOnMannequin : TRYON_PROMPTS.tryOnPerson;
+  const prompt = details ? `${basePrompt}\n\nGarment details (authoritative, match them exactly):\n${details}` : basePrompt;
   return generateAndSend(
     res,
     `tryon:${mannequin ? 'mannequin' : 'person'}`,
-    [imagePart(image), imagePart(garment), { text: mannequin ? TRYON_PROMPTS.tryOnMannequin : TRYON_PROMPTS.tryOnPerson }],
-    { refusedMessage: TRYON_REFUSED },
+    [imagePart(image), imagePart(garment), { text: prompt }],
+    { model: HQ_IMAGE_MODEL, refusedMessage: TRYON_REFUSED },
   );
 });
 
